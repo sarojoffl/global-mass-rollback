@@ -34,8 +34,31 @@ def global_groups(username):
         return []
 
 
+def access_for(username):
+    """Return (authorized, allowed_wikis) for username.
+    allowed_wikis is None for global roles, or a sorted list of wiki DBs for local admins.
+    """
+    try:
+        d = get_json(meta_api, {"action": "query", "meta": "globaluserinfo", "guiuser": username, "guiprop": "groups|merged"})
+    except Exception as e:
+        print("authorization check failed:", e)
+        return False, []
+    info = d.get("query", {}).get("globaluserinfo", {})
+    if any(g in allowed_groups for g in info.get("groups", [])):
+        return True, None
+    known = {w["db"] for w in all_wikis()}
+    wikis = sorted({
+        m["wiki"]
+        for m in info.get("merged", [])
+        if m.get("wiki") in known and "sysop" in m.get("groups", [])
+    })
+    if wikis:
+        return True, wikis
+    return False, []
+
+
 def is_authorized(username):
-    return any(g in allowed_groups for g in global_groups(username))
+    return access_for(username)[0]
 
 
 # project list for the filter, cached a day

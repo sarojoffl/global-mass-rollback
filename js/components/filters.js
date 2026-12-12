@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue';
 import { get } from '../api.js';
 import { CdxButton, CdxField, CdxIcon, CdxLookup, CdxMultiselectLookup, CdxSelect, CdxTextInput, icons } from '../codex.js';
+import { store } from '../store.js';
 
 export const blankForm = () => ({ username: '', limit: 50, wikis: [], comment: '', title: '', namespace: 'any', tag: '', from: '', to: '' });
 
@@ -59,16 +60,25 @@ export const SearchForm = {
     loadProjects().then(w => { all.value = w; });
 
     const host = url => url.replace(/^https?:\/\//, '');
+    const allowedWikis = computed(() => store.me && Array.isArray(store.me.allowed_wikis) ? store.me.allowed_wikis : null);
     const projectItems = computed(() => {
       const q = query.value.trim().toLowerCase();
       if (!q) return [];
-      return all.value.filter(w => w.db.includes(q) || host(w.url).includes(q)).slice(0, 30)
+      const allowed = allowedWikis.value ? new Set(allowedWikis.value) : null;
+      return all.value
+        .filter(w => (!allowed || allowed.has(w.db)) && (w.db.includes(q) || host(w.url).includes(q)))
+        .slice(0, 30)
         .map(w => ({ value: w.db, label: w.db, description: host(w.url) }));
+    });
+    const projectPlaceholder = computed(() => {
+      const a = allowedWikis.value;
+      if (!a) return 'All projects';
+      return a.length === 1 ? `Your project (${a[0]})` : `All your projects (${a.length})`;
     });
     const set = (k, v) => emit('update:modelValue', { ...f.value, [k]: v });
     const reset = () => { chips.value = []; query.value = ''; emit('update:modelValue', { ...blankForm(), username: f.value.username }); };
 
-    return { f, chips, query, more, userPick, userItems, onUserInput, onUserPick, onEnter, projectItems, set, reset, namespaces, limits, icons };
+    return { f, chips, query, more, userPick, userItems, onUserInput, onUserPick, onEnter, projectItems, projectPlaceholder, set, reset, namespaces, limits, icons };
   },
   template: `
 <div>
@@ -79,7 +89,7 @@ export const SearchForm = {
     </cdx-field>
     <cdx-field class="wide"><template #label>Projects</template>
       <cdx-multiselect-lookup v-model:input-chips="chips" :selected="f.wikis" @update:selected="set('wikis', $event)" :menu-items="projectItems"
-        :menu-config="{ visibleItemLimit: 8 }" :disabled="disabled" placeholder="All projects" @input="query = $event || ''">
+        :menu-config="{ visibleItemLimit: 8 }" :disabled="disabled" :placeholder="projectPlaceholder" @input="query = $event || ''">
         <template #no-results>No projects found.</template>
       </cdx-multiselect-lookup>
     </cdx-field>

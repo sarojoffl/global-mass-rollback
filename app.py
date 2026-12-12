@@ -109,7 +109,7 @@ def me():
 @app.route("/")
 def index():
     # who you are goes in the page, so it never depends on another request
-    return page("index.html", me=me(), authorized=bool(session.get("authorized")))
+    return page("index.html", me=me(), authorized=bool(session.get("authorized")), allowed_wikis=session.get("allowed_wikis"))
 
 
 @app.route("/js/<path:name>")
@@ -156,7 +156,9 @@ def oauth_callback():
     session.clear()
     session["username"] = identity["username"]
     session["access"] = {"key": access.key, "secret": access.secret}
-    session["authorized"] = wiki.is_authorized(identity["username"])
+    authorized, allowed_wikis = wiki.access_for(identity["username"])
+    session["authorized"] = authorized
+    session["allowed_wikis"] = allowed_wikis
     usage.seen(identity["username"], force=True)
     return redirect(url_for("index"))
 
@@ -187,7 +189,7 @@ def require_login():
 
 def need_rights():
     if not session.get("authorized"):
-        abort(403, "This tool is only for global rollbackers, stewards and global sysops.")
+        abort(403, "This tool is only for global rollbackers, stewards, global sysops and local administrators.")
 
 
 def body():
@@ -215,12 +217,17 @@ def clean_filters(raw):
 
 @app.route("/api/me")
 def api_me():
-    return jsonify({"username": me(), "authorized": bool(session.get("authorized"))})
+    return jsonify({"username": me(), "authorized": bool(session.get("authorized")), "allowed_wikis": session.get("allowed_wikis")})
 
 
 @app.route("/api/wikis")
 def api_wikis():
-    return jsonify({"wikis": wiki.all_wikis()})
+    wikis = wiki.all_wikis()
+    allowed = session.get("allowed_wikis")
+    if allowed is not None:
+        allowed_set = set(allowed)
+        wikis = [w for w in wikis if w["db"] in allowed_set]
+    return jsonify({"wikis": wikis})
 
 
 @app.route("/api/contribs", methods=["POST"])
@@ -235,8 +242,20 @@ def api_contribs():
     except (TypeError, ValueError):
         limit = 50
     conts = b.get("next") if isinstance(b.get("next"), dict) else None
+    filters = clean_filters(b.get("filters"))
+    allowed = session.get("allowed_wikis")
+    if allowed is not None:
+        allowed_set = set(allowed)
+        if filters["wikis"]:
+            filters["wikis"] = [w for w in filters["wikis"] if w in allowed_set]
+            if not filters["wikis"]:
+                return jsonify({"edits": [], "next": {}, "failed_wikis": [], "checked": 0, "projects": 0, "unchecked": 0})
+        elif allowed:
+            filters["wikis"] = list(allowed)
+        else:
+            return jsonify({"edits": [], "next": {}, "failed_wikis": [], "checked": 0, "projects": 0, "unchecked": 0})
     try:
-        found = wiki.contribs(username, clean_filters(b.get("filters")), limit, conts)
+        found = wiki.contribs(username, filters, limit, conts)
     except Exception as e:
         app.logger.warning("contribs failed: %s", e)
         abort(502, "Could not reach Wikimedia, please try again.")
@@ -252,6 +271,9 @@ def api_rollback():
     edit = b.get("edit") or {}
     if not edit.get("title") or not edit.get("user"):
         abort(400, "Bad edit.")
+    allowed = session.get("allowed_wikis")
+    if allowed is not None and edit.get("wiki") not in set(allowed):
+        abort(403, "You can only roll back edits on wikis where you are an administrator.")
     api = wiki.api_for(edit.get("wiki"))
     if not api:
         abort(400, "Unknown or closed project.")

@@ -15,7 +15,14 @@ try {
 
 // from the page itself, the api check below only refreshes it
 const el = document.getElementById('app');
-store.me = { username: el.dataset.username || null, authorized: el.dataset.authorized === 'yes' };
+const parseAllowed = ds => ds.scope === 'local'
+  ? (ds.allowedWikis ? ds.allowedWikis.split(',').filter(Boolean) : [])
+  : null;
+store.me = {
+  username: el.dataset.username || null,
+  authorized: el.dataset.authorized === 'yes',
+  allowed_wikis: parseAllowed(el.dataset),
+};
 
 async function loadMe() {
   // a failed check keeps what we have, it never logs you out on screen

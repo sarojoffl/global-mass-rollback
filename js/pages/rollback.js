@@ -143,8 +143,8 @@ export const RollbackPage = {
   template: `
 <div>
   <cdx-message v-if="!authorized" type="error" :allow-user-dismiss="false">
-    <strong>Access denied.</strong> This tool is only for <strong>global rollbackers</strong>, <strong>stewards</strong> and <strong>global sysops</strong>.
-    If you have one, log out and back in.
+    <strong>Access denied.</strong> This tool is only for <strong>global rollbackers</strong>, <strong>stewards</strong>, <strong>global sysops</strong> and <strong>local administrators</strong>.
+    If you have one of these rights, log out and back in.
   </cdx-message>
 
   <template v-else>
