@@ -3,7 +3,7 @@ import * as codex from '@wikimedia/codex';
 import * as iconSet from '@wikimedia/codex-icons';
 
 export const {
-  CdxButton, CdxCard, CdxCheckbox, CdxDialog, CdxField, CdxIcon, CdxLookup, CdxMessage, CdxMultiselectLookup,
+  CdxButton, CdxCard, CdxCheckbox, CdxDialog, CdxField, CdxIcon, CdxMessage, CdxMultiselectLookup,
   CdxProgressBar, CdxProgressIndicator, CdxSelect, CdxTable, CdxTextInput, CdxToggleButton, CdxTooltip
 } = codex;
 

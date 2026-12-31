@@ -1,4 +1,4 @@
-// search a user's top edits and roll them back
+// search users' top edits and roll them back
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { post } from '../api.js';
 import { CdxButton, CdxCheckbox, CdxDialog, CdxField, CdxIcon, CdxMessage, CdxProgressBar, CdxTextInput, CdxToggleButton, icons } from '../codex.js';
@@ -19,13 +19,13 @@ export const RollbackPage = {
   setup() {
     const authorized = computed(() => store.me.authorized);
 
-    const form = ref({ ...blankForm(), username: route.value.query.user || '' });
-    const searched = ref('');
+    const form = ref({ ...blankForm(), usernames: [...new Set((route.value.query.user || '').split('|').map(n => n.trim()).filter(Boolean))] });
+    const searched = ref([]);
     const filtered = ref(false);
     const loading = ref(false), loadingMore = ref(false), err = ref(''), note = ref('');
 
     const edits = ref([]);
-    const next = ref({});
+    const next = ref([]);
     const status = reactive({});  // key -> { s, code, info }
     const open = reactive({});
     const selecting = ref(false);
@@ -39,9 +39,10 @@ export const RollbackPage = {
     const queue = ref([]);
 
     const wikiCount = computed(() => new Set(edits.value.map(e => e.wiki)).size);
-    const hasMore = computed(() => Object.keys(next.value).length > 0);
-    // projects not asked yet, "" in next
-    const unchecked = computed(() => Object.values(next.value).filter(v => v === '').length);
+    const hasMore = computed(() => next.value.length > 0);
+    const unchecked = computed(() => new Set(next.value.flatMap(req =>
+      Object.keys(req.next || {}).filter(wiki => req.next[wiki] === '')
+    )).size);
     const isDone = e => status[keyOf(e)] && status[keyOf(e)].s === 'success';
     // picked edits in select mode, else all not done
     const targets = computed(() => edits.value.filter(e => !isDone(e) && (!selecting.value || picked.has(keyOf(e)))));
@@ -52,42 +53,52 @@ export const RollbackPage = {
     });
     const targetWikis = computed(() => new Set(targets.value.map(e => e.wiki)).size);
 
+    const targetUsers = computed(() => [...new Set(targets.value.map(e => e.user))]);
+
     function sendFilters(src = form.value) {
-      const { username, limit, ...f } = src;
+      const { usernames, limit, ...f } = src;
       if (f.namespace === 'any') f.namespace = '';
       return f;
     }
 
     async function search() {
-      const name = form.value.username.trim();
-      if (!name || loading.value || running.value) return;
+      const names = form.value.usernames;
+      if (!names.length || loading.value || loadingMore.value || running.value) return;
       loading.value = true; err.value = ''; note.value = '';
-      edits.value = []; next.value = {}; queue.value = [];
+      edits.value = []; queue.value = [];
       for (const k of Object.keys(status)) delete status[k];
       for (const k of Object.keys(open)) delete open[k];
       picked.clear();
-      setQuery({ user: name });
-      try {
-        const f = sendFilters();
-        const d = await post('contribs', { username: name, limit: form.value.limit, filters: f });
-        searched.value = name;
-        filtered.value = JSON.stringify(f) !== JSON.stringify(sendFilters(blankForm()));
-        edits.value = d.edits;
-        next.value = d.next || {};
-        if (d.failed_wikis && d.failed_wikis.length) note.value = 'Some projects did not answer: ' + d.failed_wikis.join(', ');
-      } catch (e) { err.value = e.message; }
+      searched.value = names.slice();
+      setQuery({ user: names.join('|') });
+      const filters = sendFilters();
+      filtered.value = JSON.stringify(filters) !== JSON.stringify(sendFilters(blankForm()));
+      next.value = names.map(username => ({ username, limit: form.value.limit, filters }));
+      try { await loadMore(); }
       finally { loading.value = false; }
     }
 
     async function loadMore() {
-      loadingMore.value = true; err.value = '';
+      loadingMore.value = true;
+      const pending = [], errors = [], failed = new Set();
+      const results = new Map(edits.value.map(e => [keyOf(e), e]));
       try {
-        const d = await post('contribs', { username: searched.value, limit: form.value.limit, filters: sendFilters(), next: next.value });
-        const have = new Set(edits.value.map(keyOf));
-        edits.value = edits.value.concat(d.edits.filter(e => !have.has(keyOf(e))));
-        next.value = d.next || {};
-      } catch (e) { err.value = e.message; }
-      finally { loadingMore.value = false; }
+        for (const request of next.value) {
+          try {
+            const d = await post('contribs', request);
+            for (const edit of d.edits) results.set(keyOf(edit), edit);
+            if (Object.keys(d.next || {}).length) pending.push({ ...request, next: d.next });
+            for (const wiki of d.failed_wikis || []) failed.add(wiki);
+          } catch (e) {
+            errors.push(request.username + ': ' + e.message);
+            if (request.next) pending.push(request);
+          }
+        }
+        edits.value = [...results.values()].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+        next.value = pending;
+        err.value = errors.join(' ');
+        if (failed.size) note.value = 'Some projects did not answer: ' + [...failed].join(', ');
+      } finally { loadingMore.value = false; }
     }
 
     function toggleSelecting(v) { selecting.value = v; if (!v) picked.clear(); }
@@ -129,13 +140,13 @@ export const RollbackPage = {
       askRollback();
     };
 
-    onMounted(() => { if (form.value.username && authorized.value) search(); });
+    onMounted(() => { if (form.value.usernames.length && authorized.value) search(); });
     watch(() => route.value.name, () => { confirmOpen.value = false; });
 
     return {
       authorized, form, searched, filtered, loading, loadingMore, err, note,
       edits, hasMore, unchecked, wikiCount, status, open, selecting, picked, allPicked, somePicked, markbot, summary, confirmOpen, running, stopAsked,
-      queue, counts, targets, targetWikis,
+      queue, counts, targets, targetWikis, targetUsers,
       search, loadMore, toggleSelecting, togglePick, pickAll, toggleDiff, askRollback, rollback, retryFailed,
       keyOf, pageUrl, histUrl, diffUrl, contribsUrl, sizeClass, fmtTs, num, plural, signed, icons
     };
@@ -149,18 +160,18 @@ export const RollbackPage = {
 
   <template v-else>
     <section class="panel">
-      <search-form v-model="form" :disabled="loading || running" :busy="loading" @search="search"/>
+      <search-form v-model="form" :disabled="loading || loadingMore || running" :busy="loading" @search="search"/>
     </section>
 
     <cdx-message v-if="err" type="error" class="mb">{{ err }}</cdx-message>
     <cdx-message v-if="note" type="warning" class="mb">{{ note }}</cdx-message>
     <div v-if="loading" class="loading"><cdx-progress-indicator>Loading</cdx-progress-indicator> Loading</div>
-    <cdx-message v-else-if="searched && !edits.length && !err" type="notice">No top edits found for {{ searched }}{{ filtered ? ' with these filters' : '' }}.</cdx-message>
+    <cdx-message v-else-if="searched.length && !edits.length && !err" type="notice">No top edits found for {{ searched.join(', ') }}{{ filtered ? ' with these filters' : '' }}.</cdx-message>
 
     <section v-if="edits.length && !loading" class="panel p0 results">
       <div class="panelhead">
         <div>
-          <h2>Latest edits by <a :href="'https://meta.wikimedia.org/wiki/Special:CentralAuth/' + encodeURIComponent(searched)" target="_blank" rel="noopener">{{ searched }}</a></h2>
+          <h2>Latest edits by <template v-for="(name, i) in searched" :key="name">{{ i ? ', ' : '' }}<a :href="'https://meta.wikimedia.org/wiki/Special:CentralAuth/' + encodeURIComponent(name)" target="_blank" rel="noopener">{{ name }}</a></template></h2>
           <p class="sub small">{{ plural(edits.length, 'edit') }} on {{ plural(wikiCount, 'project') }}<template v-if="unchecked"> · {{ plural(unchecked, 'project') }} not checked yet</template></p>
         </div>
         <div class="grp">
@@ -179,7 +190,7 @@ export const RollbackPage = {
         <div class="grp">
           <cdx-button v-if="running" @click="stopAsked = true" :disabled="stopAsked"><cdx-icon :icon="icons.stop"/> {{ stopAsked ? 'Stopping…' : 'Stop' }}</cdx-button>
           <cdx-button v-else-if="counts.failed" @click="retryFailed"><cdx-icon :icon="icons.reload"/> Retry<span class="desk-only"> failed</span></cdx-button>
-          <cdx-button weight="primary" action="destructive" :disabled="running || !targets.length" @click="askRollback">
+          <cdx-button weight="primary" action="destructive" :disabled="running || loadingMore || !targets.length" @click="askRollback">
             <cdx-icon :icon="icons.undo"/>
             <template v-if="running">Rolling back…</template><template v-else>Rollback <span class="desk-only">{{ selecting ? 'selected' : 'all' }}</span> ({{ targets.length }})</template>
           </cdx-button>
@@ -203,6 +214,7 @@ export const RollbackPage = {
             <span class="c-time ts">{{ fmtTs(e.timestamp) }}</span>
             <span class="c-wiki"><a class="wtag" :href="contribsUrl(e)" target="_blank" rel="noopener">{{ e.wiki }}</a></span>
             <span class="c-main">
+              <strong v-if="searched.length > 1">{{ e.user }} · </strong>
               <a class="page-link" :href="pageUrl(e)" target="_blank" rel="noopener">{{ e.title }}</a>
               <span v-if="e.new" class="flag" title="This edit created the page">N</span><span v-if="e.minor" class="flag" title="Minor edit">m</span>
               <span v-if="e.comment" class="cmt">{{ e.comment }}</span>
@@ -236,7 +248,7 @@ export const RollbackPage = {
   <cdx-dialog v-model:open="confirmOpen" title="Confirm rollback" :use-close-button="true"
     :primary-action="{ label: 'Rollback ' + targets.length, actionType: 'destructive' }" :default-action="{ label: 'Cancel' }"
     @primary="rollback" @default="confirmOpen = false">
-    <p>Rollback <strong>{{ plural(targets.length, 'edit') }}</strong> by <strong>{{ searched }}</strong> on
+    <p>Rollback <strong>{{ plural(targets.length, 'edit') }}</strong> by <strong>{{ targetUsers.join(', ') }}</strong> on
       <strong>{{ plural(targetWikis, 'project') }}</strong>?</p>
     <p>All their consecutive edits on each page get reverted.</p>
     <cdx-field class="mb"><template #label>Summary</template>
