@@ -3,6 +3,7 @@ import os
 import re
 import time
 import tomllib
+from datetime import timedelta
 
 import mwoauth
 from flask import Flask, abort, jsonify, redirect, render_template, request, send_from_directory, session, url_for
@@ -49,6 +50,7 @@ app = Flask(__name__, static_folder=None)
 app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 app.config.update(
     SECRET_KEY=secret_key,
+    PERMANENT_SESSION_LIFETIME=timedelta(days=30),
     # GMR_LOCAL=1 for plain http on your own machine
     SESSION_COOKIE_SECURE=os.environ.get("GMR_LOCAL") != "1",
     SESSION_COOKIE_HTTPONLY=True,
@@ -142,6 +144,13 @@ def login():
     return redirect(target)
 
 
+def refresh_access():
+    authorized, allowed_wikis = wiki.access_for(me())
+    session["authorized"] = authorized
+    session["allowed_wikis"] = allowed_wikis
+    session["access_checked_at"] = time.time()
+
+
 # the consumer is registered with this url, keep it
 @app.route("/oauth/callback")
 def oauth_callback():
@@ -154,11 +163,10 @@ def oauth_callback():
         app.logger.exception("oauth callback failed")
         return redirect(url_for("index"))
     session.clear()
+    session.permanent = True
     session["username"] = identity["username"]
     session["access"] = {"key": access.key, "secret": access.secret}
-    authorized, allowed_wikis = wiki.access_for(identity["username"])
-    session["authorized"] = authorized
-    session["allowed_wikis"] = allowed_wikis
+    refresh_access()
     usage.seen(identity["username"], force=True)
     return redirect(url_for("index"))
 
@@ -177,6 +185,8 @@ def require_login():
     if request.endpoint in public:
         return None
     if me():
+        if time.time() - session.get("access_checked_at", 0) >= 3600:
+            refresh_access()
         if request.path.startswith("/api/"):
             usage.seen(me())
         return None
